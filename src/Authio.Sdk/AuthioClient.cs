@@ -50,7 +50,8 @@ public sealed class AuthioClient
             options.JwtIssuer,
             options.JwtAudience,
             options.HttpClient,
-            options.ProjectId);
+            options.ProjectId,
+            options.AllowAnyProject);
 
         Users = new UsersApi(_transport);
         Organizations = new OrganizationsApi(_transport);

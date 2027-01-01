@@ -189,7 +189,7 @@ public sealed class SessionsApi
         {
             return await VerifyOrThrowAsync(accessToken, ct).ConfigureAwait(false);
         }
-        catch (AuthioException)
+        catch (AuthioException ex) when (ex.Code != "config_error")
         {
             return null;
         }

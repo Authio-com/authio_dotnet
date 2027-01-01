@@ -26,7 +26,7 @@ public sealed class JwtVerifier
     private readonly string? _issuer;
     private readonly string? _audience;
     private readonly string? _projectId;
-    private static int _warnedNoProject;
+    private readonly bool _allowAnyProject;
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _lock = new(1, 1);
 
@@ -38,20 +38,52 @@ public sealed class JwtVerifier
         string? issuer,
         string? audience,
         HttpClient? http = null,
-        string? projectId = null)
+        string? projectId = null,
+        bool allowAnyProject = false)
     {
         _jwksUrl = jwksUrl;
         _issuer = issuer;
         _audience = audience;
         _projectId = projectId;
+        _allowAnyProject = allowAnyProject;
         _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
     }
 
     /// <summary>
     /// Verify a token and return its claims as a JSON object. Throws
-    /// <see cref="AuthioException"/> (code <c>invalid_token</c>) on any failure.
+    /// <see cref="AuthioException"/> on any failure: <c>invalid_token</c> for a
+    /// bad token, <c>config_error</c> when no project is configured.
     /// </summary>
     public async Task<JsonElement> VerifyAsync(string token, CancellationToken ct = default)
+    {
+        RequireProjectConfigured();
+        try
+        {
+            return await VerifyCoreAsync(token, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not AuthioException and not OperationCanceledException)
+        {
+            // Any other exception from parsing untrusted input (wrong JSON
+            // kinds, bad base64, overflowing numbers) is a rejected token.
+            throw Invalid("malformed token", ex);
+        }
+    }
+
+    private void RequireProjectConfigured()
+    {
+        if (string.IsNullOrWhiteSpace(_projectId) && !_allowAnyProject)
+        {
+            throw new AuthioException(
+                "config_error",
+                "authio: no project ID configured, so tokens cannot be checked against your tenant. "
+                + "Set AuthioOptions.ProjectId or the AUTHIO_PROJECT_ID environment variable. "
+                + "Only tooling that verifies tokens for several projects on purpose should set "
+                + "AuthioOptions.AllowAnyProject = true.",
+                0);
+        }
+    }
+
+    private async Task<JsonElement> VerifyCoreAsync(string token, CancellationToken ct)
     {
         var parts = token.Split('.');
         if (parts.Length != 3)
@@ -123,32 +155,19 @@ public sealed class JwtVerifier
     }
 
     /// <summary>
-    /// Tenant binding (security audit 2026-09-18).
+    /// Tenant binding. Signature, issuer and audience prove a token came from
+    /// Authio, not that it was minted for THIS customer: every tenant shares
+    /// one signing key and issuer/audience, so <c>project_id</c> is the only
+    /// claim that tells two tenants apart.
     ///
-    /// Signature, issuer and audience prove a token came from Authio, not that
-    /// it was minted for THIS customer: auth-core signs every tenant with one
-    /// platform key under one fixed issuer/audience, so <c>project_id</c> is
-    /// the only claim that tells two tenants apart. Sign-up is self-serve, so
-    /// anyone can create <c>ceo@your-company.com</c> in their own project and
-    /// present the resulting token here.
-    ///
-    /// With no project configured this warns once and stays permissive, so
-    /// upgrading the package cannot sign anyone out on its own.
+    /// A verifier with no project configured refuses to run
+    /// (see <see cref="RequireProjectConfigured"/>) unless it was built with
+    /// <c>allowAnyProject</c>, which skips this check on purpose.
     /// </summary>
     private void AssertTenant(JsonElement claims)
     {
-        if (string.IsNullOrEmpty(_projectId))
-        {
-            if (Interlocked.Exchange(ref _warnedNoProject, 1) == 0)
-            {
-                Console.Error.WriteLine(
-                    "authio: no ProjectId configured, so tokens are not checked against your "
-                    + "tenant. Any Authio-issued token will verify here, including one minted in "
-                    + "someone else's project. Set AUTHIO_PROJECT_ID or AuthioOptions.ProjectId.");
-            }
-
+        if (_allowAnyProject && string.IsNullOrWhiteSpace(_projectId))
             return;
-        }
 
         var claimed = claims.TryGetProperty("project_id", out var p) ? p.GetString() : null;
         if (!string.Equals(claimed, _projectId, StringComparison.Ordinal))
