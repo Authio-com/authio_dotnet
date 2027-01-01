@@ -48,8 +48,11 @@ public class JwtVerifierTests
     // iss/aud fall back to the real defaults rather than null. Passing null
     // explicitly would switch the checks off, which is what let the older
     // tests mint tokens with no iss/aud at all and still pass.
+    // Tests that do not exercise tenancy pass no project and opt out of the
+    // project check explicitly. Tenancy tests pass a project id.
     private static AuthioClient Client(
-        TestHandler h, string? iss = null, string? aud = null, string? projectId = null) =>
+        TestHandler h, string? iss = null, string? aud = null, string? projectId = null,
+        bool? allowAnyProject = null) =>
         new(new AuthioOptions
         {
             ApiKey = "sk_test",
@@ -58,6 +61,7 @@ public class JwtVerifierTests
             JwtIssuer = iss ?? AuthioOptions.DefaultIssuer,
             JwtAudience = aud ?? AuthioOptions.DefaultAudience,
             ProjectId = projectId,
+            AllowAnyProject = allowAnyProject ?? projectId is null,
             HttpClient = new HttpClient(h),
         });
 
@@ -177,6 +181,73 @@ public class JwtVerifierTests
         var a = Client(h, projectId: "proj_victim");
         var token = SignJwt(k.Priv, "key-1", DefaultClaims(Exp(3600)));
         await Assert.ThrowsAsync<AuthioException>(() => a.Verifier.VerifyAsync(token));
+    }
+
+    [Fact]
+    public async Task RefusesToVerifyWhenNoProjectIsConfigured()
+    {
+        var k = NewKeys();
+        var h = TestHandler.Sequence(new Canned(200, Jwks(k.Pub, "key-1")));
+        var a = Client(h, allowAnyProject: false);
+        var token = SignJwt(k.Priv, "key-1", DefaultClaims(Exp(3600), "proj_attacker"));
+        var err = await Assert.ThrowsAsync<AuthioException>(() => a.Verifier.VerifyAsync(token));
+        Assert.Equal("config_error", err.Code);
+        Assert.Contains("AUTHIO_PROJECT_ID", err.Message);
+        Assert.Empty(h.Requests);
+    }
+
+    private static string SignRaw(Ed25519PrivateKeyParameters priv, string headerJson, string claimsJson)
+    {
+        var signingInput = B64(headerJson) + "." + B64(claimsJson);
+        var signer = new Ed25519Signer();
+        signer.Init(true, priv);
+        var msg = Encoding.ASCII.GetBytes(signingInput);
+        signer.BlockUpdate(msg, 0, msg.Length);
+        return signingInput + "." + B64(signer.GenerateSignature());
+    }
+
+    [Theory]
+    [InlineData("[1]", "{}")]
+    [InlineData("{\"alg\":1,\"kid\":\"key-1\"}", "{}")]
+    [InlineData("{\"alg\":\"EdDSA\",\"kid\":5}", "{}")]
+    [InlineData("{\"alg\":\"EdDSA\",\"kid\":\"key-1\"}", "[1]")]
+    public async Task MalformedSignedTokensFailWithAuthioErrors(string headerJson, string claimsJson)
+    {
+        var k = NewKeys();
+        var h = TestHandler.Sequence(new Canned(200, Jwks(k.Pub, "key-1")));
+        var a = Client(h, projectId: "proj_victim");
+        var token = SignRaw(k.Priv, headerJson, claimsJson);
+        var err = await Assert.ThrowsAsync<AuthioException>(() => a.Verifier.VerifyAsync(token));
+        Assert.Equal("invalid_token", err.Code);
+        Assert.Null(await a.Sessions.VerifyAsync(token));
+    }
+
+    [Fact]
+    public async Task MalformedSignatureEncodingFailsWithAuthioError()
+    {
+        var k = NewKeys();
+        var h = TestHandler.Sequence(new Canned(200, Jwks(k.Pub, "key-1")));
+        var a = Client(h, projectId: "proj_victim");
+        var token = SignJwt(k.Priv, "key-1", DefaultClaims(Exp(3600), "proj_victim"));
+        var bad = token[..token.LastIndexOf('.')] + ".!!!";
+        var err = await Assert.ThrowsAsync<AuthioException>(() => a.Verifier.VerifyAsync(bad));
+        Assert.Equal("invalid_token", err.Code);
+        Assert.Null(await a.Sessions.VerifyAsync(bad));
+    }
+
+    [Fact]
+    public async Task NonIntegerExpFailsWithAuthioError()
+    {
+        var k = NewKeys();
+        var h = TestHandler.Sequence(new Canned(200, Jwks(k.Pub, "key-1")));
+        var a = Client(h, projectId: "proj_victim");
+        var token = SignRaw(
+            k.Priv,
+            "{\"alg\":\"EdDSA\",\"kid\":\"key-1\"}",
+            $"{{\"sub\":\"u\",\"iss\":\"{AuthioOptions.DefaultIssuer}\",\"aud\":\"{AuthioOptions.DefaultAudience}\","
+            + "\"project_id\":\"proj_victim\",\"exp\":1.5}");
+        var err = await Assert.ThrowsAsync<AuthioException>(() => a.Verifier.VerifyAsync(token));
+        Assert.Equal("invalid_token", err.Code);
     }
 
     [Fact]

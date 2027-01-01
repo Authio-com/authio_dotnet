@@ -44,14 +44,22 @@ public sealed class AuthioOptions
     ///
     /// Signature, issuer and audience are identical for every Authio tenant,
     /// so <c>project_id</c> is the only claim that says a token was minted
-    /// for you rather than in someone else's Authio project. Sign-up is
-    /// self-serve, so a valid foreign token is free to obtain. Leave it unset
-    /// and the check is skipped, with a one-time warning.
+    /// for you rather than in someone else's Authio project. Token
+    /// verification throws <c>config_error</c> while this is unset, unless
+    /// <see cref="AllowAnyProject"/> is true.
     /// </summary>
     public string? ProjectId { get; set; } =
         string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("AUTHIO_PROJECT_ID"))
             ? null
             : Environment.GetEnvironmentVariable("AUTHIO_PROJECT_ID")!.Trim();
+
+    /// <summary>
+    /// Opt out of the project check, with <see cref="ProjectId"/> unset.
+    /// Defaults to false. Only for tooling that truly serves several Authio
+    /// projects; an application that verifies its own users must set
+    /// <see cref="ProjectId"/> instead.
+    /// </summary>
+    public bool AllowAnyProject { get; set; } = false;
 
     /// <summary>Per-request timeout. Defaults to 30s.</summary>
     public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(30);

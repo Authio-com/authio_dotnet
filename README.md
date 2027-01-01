@@ -70,10 +70,17 @@ var authio = new AuthioClient(new AuthioOptions
     AuthCoreUrl = "https://api.authio.com",  // token + JWKS origin (defaults to ApiUrl)
     JwtIssuer = "https://api.authio.com",     // optional: enforce iss on verify
     JwtAudience = "authio",                    // optional: enforce aud on verify
+    ProjectId = "proj_...",                    // required to verify tokens (default: AUTHIO_PROJECT_ID)
     RequestTimeout = TimeSpan.FromSeconds(30),
     MaxRetries = 3,                            // retries 429/5xx with exp. backoff
 });
 ```
+
+`Sessions.VerifyAsync` and `Verifier.VerifyAsync` need a project ID. Without
+one they throw `AuthioException` with code `config_error` and name the option
+and environment variable to set. Set `ProjectId`, or `AUTHIO_PROJECT_ID`. Only
+tooling that verifies tokens for several Authio projects on purpose should set
+`AllowAnyProject = true`, which skips the project check.
 
 The `Authorization: Bearer <apiKey>` and `X-Authio-SDK: dotnet/<version>` headers
 are sent on every management request. Requests automatically retry on `429`
